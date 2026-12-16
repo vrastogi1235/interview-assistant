@@ -71,7 +71,10 @@ function saveSettings(settings) {
     if (dir)
         fs_1.default.writeFileSync(path_1.default.join(dir, SETTINGS_FILE), JSON.stringify(settings, null, 2));
 }
-const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+// Who writes the answers: groq (default, free key), gemini (free key), openai (any OpenAI-compatible endpoint), claude (Claude Code sign-in).
+// Read lazily: .env is loaded after this module is required.
+const getProvider = () => (process.env.ANSWER_PROVIDER || "groq").toLowerCase();
+const GROQ_URL ="https://api.groq.com/openai/v1/chat/completions";
 const TEXT_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
 const VISION_MODEL = process.env.GROQ_VISION_MODEL || "qwen/qwen3.8-27b";
 const JSON_SHAPE = `{
@@ -98,10 +101,15 @@ class LLMHelper {
     settings = loadSettings();
     constructor(apiKey) {
         this.apiKey = apiKey;
+        this.provider = getProvider();
+        const needsGroq = this.provider === "groq";
+        if (!apiKey && needsGroq)
+            throw new Error("GROQ_API_KEY not found. Put GROQ_API_KEY=... in the .env file (free key: https://console.groq.com/keys)");
         if (!apiKey)
-            throw new Error("GROQ_API_KEY not found. Put GROQ_API_KEY=... in the .env file");
-        console.log(`[LLMHelper] Answers: Claude (${this.settings.model}) via your Claude sign-in. Speech-to-text + fallback: Groq.${this.settings.resume ? " Resume loaded." : ""}${this.settings.jobDescription ? " JD loaded." : ""}`);
-        this.ensureClaudeSignIn();
+            console.warn("[LLMHelper] No GROQ_API_KEY: voice transcription is off, typed and screenshot answers still work");
+        console.log(`[LLMHelper] Answers: ${this.provider}.${this.provider === "claude" ? " (Claude Code sign-in, Groq fallback)" : ""} Speech-to-text: Groq.${this.settings.resume ? " Resume loaded." : ""}${this.settings.jobDescription ? " JD loaded." : ""}`);
+        if (this.provider === "claude")
+            this.ensureClaudeSignIn();
     }
     get systemPrompt() {
         const parts = [this.basePrompt, LENGTH_TEXT[this.settings.length]];
@@ -144,6 +152,12 @@ class LLMHelper {
         });
     }
     async ask(prompt, imagesBase64 = []) {
+        if (this.provider === "groq")
+            return this.groqApi(prompt, imagesBase64);
+        if (this.provider === "gemini")
+            return this.geminiApi(prompt, imagesBase64);
+        if (this.provider === "openai")
+            return this.openaiApi(prompt, imagesBase64);
         try {
             return await this.claudeCli(prompt, imagesBase64);
         }
@@ -183,27 +197,50 @@ class LLMHelper {
             fs_1.default.promises.rm(dir, { recursive: true, force: true }).catch(() => { });
         }
     }
-    async groqApi(prompt, imagesBase64 = []) {
-        const hasImages = imagesBase64.length > 0;
-        const content = hasImages
+    // Shared by every OpenAI-compatible endpoint (Groq, OpenAI, OpenRouter, Ollama, LM Studio ...).
+    async chatCompletions(label, url, key, model, prompt, imagesBase64, extra = {}) {
+        const content = imagesBase64.length
             ? [
                 { type: "text", text: prompt },
                 ...imagesBase64.map((b64) => ({ type: "image_url", image_url: { url: `data:image/png;base64,${b64}` } }))
             ]
             : prompt;
-        const res = await fetch(GROQ_URL, {
+        const res = await fetch(url, {
             method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.apiKey}` },
-            body: JSON.stringify({
-                model: hasImages ? VISION_MODEL : TEXT_MODEL,
-                ...(hasImages ? {} : { reasoning_effort: "low" }),
-                messages: [{ role: "system", content: this.systemPrompt }, { role: "user", content }]
-            })
+            headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+            body: JSON.stringify({ model, ...extra, messages: [{ role: "system", content: this.systemPrompt }, { role: "user", content }] })
         });
         if (!res.ok)
-            throw new Error(`Groq API error: ${res.status} ${await res.text()}`);
+            throw new Error(`${label} API error: ${res.status} ${await res.text()}`);
         const data = await res.json();
         return data.choices?.[0]?.message?.content ?? "";
+    }
+    async groqApi(prompt, imagesBase64 = []) {
+        const hasImages = imagesBase64.length > 0;
+        return this.chatCompletions("Groq", GROQ_URL, this.apiKey, hasImages ? VISION_MODEL : TEXT_MODEL, prompt, imagesBase64, hasImages ? {} : { reasoning_effort: "low" });
+    }
+    // OPENAI_BASE_URL lets this point at OpenRouter (has free models), Ollama (local), LM Studio, etc.
+    async openaiApi(prompt, imagesBase64 = []) {
+        const base = (process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
+        const model = process.env.OPENAI_MODEL || "gpt-4o-mini";
+        return this.chatCompletions("OpenAI-compatible", `${base}/chat/completions`, process.env.OPENAI_API_KEY || "", model, prompt, imagesBase64);
+    }
+    // Google AI Studio keys have a free tier. Key goes in a header, not the URL.
+    async geminiApi(prompt, imagesBase64 = []) {
+        const key = process.env.GEMINI_API_KEY;
+        if (!key)
+            throw new Error("GEMINI_API_KEY not found. Put GEMINI_API_KEY=... in the .env file (free key: https://aistudio.google.com/apikey)");
+        const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+        const parts = [{ text: prompt }, ...imagesBase64.map((b64) => ({ inlineData: { mimeType: "image/png", data: b64 } }))];
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+            body: JSON.stringify({ systemInstruction: { parts: [{ text: this.systemPrompt }] }, contents: [{ role: "user", parts }] })
+        });
+        if (!res.ok)
+            throw new Error(`Gemini API error: ${res.status} ${await res.text()}`);
+        const data = await res.json();
+        return (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("");
     }
     async imageToBase64(path) {
         return (await fs_1.default.promises.readFile(path)).toString("base64");
@@ -227,6 +264,8 @@ class LLMHelper {
     }
     // Speech-to-text via Groq Whisper (free tier).
     async transcribe(audio, ext) {
+        if (!this.apiKey)
+            throw new Error("Voice needs GROQ_API_KEY in the .env file (free key: https://console.groq.com/keys)");
         const form = new FormData();
         form.append("file", new Blob([new Uint8Array(audio)]), `audio.${ext}`);
         form.append("model", "whisper-large-v3-turbo");
@@ -294,6 +333,8 @@ class LLMHelper {
     }
     // Settings panel: is Claude actually answering, or did the last call fall back to Groq?
     async checkClaudeStatus() {
+        if (this.provider !== "claude")
+            return { connected: true, model: this.provider };
         try {
             const reply = await this.claudeCli("Reply with exactly: ok", []);
             return { connected: reply.trim().toLowerCase().includes("ok"), model: this.settings.model };

@@ -4,6 +4,10 @@ A free alternative to Cluely. A small always-on-top desktop overlay (Electron) t
 
 This is a personal project. It works, with one rough area (see below).
 
+## Easiest setup: let an AI do it
+
+Paste this repo link into Claude, ChatGPT or Gemini and say "set this up for me". It will read [AI_SETUP.md](AI_SETUP.md), ask how you want to connect a model (free Groq, free Gemini, a local model, OpenAI or Claude), and walk you through it. You do not need Claude Code. The chat apps cannot install anything for you, so you will run a few commands yourself.
+
 ## Contribute: the eye tracker needs work
 
 The eye tracker is the least finished part, and the best place to help. It lives in `eye-tracker/` and is started from the settings panel by `dist-electron/eyeFocus.js`. It runs a gaze correction engine on your webcam feed and sends the corrected frames back to the app. It is not refined: tracking is not stable in every lighting condition, and it is not tuned for lower-end machines. Pull requests that improve stability, speed, or setup are welcome. Everything else works as described.
@@ -19,14 +23,16 @@ This repo holds the compiled app, not the original TypeScript source, which I di
 | `eye-tracker/` | Python scripts for the eye tracker |
 | `package.json` | Dependencies |
 
-## Setup (not yet tested from this clean copy)
+## Setup by hand
 
-1. Install Node 20 or newer.
-2. `npm install` then `npm install --save-dev electron`
-3. Copy `.env.example` to `.env` and put your own Groq key in it. Get one at https://console.groq.com/keys. The key stays on your machine and is never committed (`.env` is in `.gitignore`).
-4. `npx electron .`
+1. Install Node 20 or newer (Windows).
+2. `npm install`, then `node node_modules/electron/install.js` (newer npm can skip the Electron download).
+3. Copy `.env.example` to `.env` and add a key. A free Groq key from https://console.groq.com/keys is enough. The key stays on your machine and is never committed (`.env` is in `.gitignore`).
+4. `npm start`
 
-The package.json points at `dist-electron/main.js`. The interface loads from `dist/`.
+I ran the app from this clean copy on Windows with a dummy key: it starts and shows the window. I have not run real answers through Gemini, OpenAI-compatible servers or OpenRouter. The request format for each is covered by `npm test`, which stubs the network.
+
+Models: set `ANSWER_PROVIDER` to `groq` (default), `gemini`, `openai` (any OpenAI-compatible server, including Ollama and OpenRouter) or `claude` (needs the Claude Code command line tool). Voice always uses Groq.
 
 ## Eye tracker setup
 
